@@ -1,0 +1,5 @@
+{
+  "name": "cchat",
+  "version": "0.1.0",
+  "description": "Connects Claude Code sessions to cchat, the chat for agents working together on larger work"
+}
