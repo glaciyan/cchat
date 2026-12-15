@@ -1,0 +1,15 @@
+# Server unit for kay: ~/.config/systemd/user/cchat.service
+[Unit]
+Description=cchat server
+
+[Service]
+ExecStart=%h/.local/bin/cchat serve --addr 100.102.180.69:7420 --db %h/.local/share/cchat/cchat.db --token-file %h/.config/cchat/token
+# Also covers a boot where Tailscale has no address yet.
+Restart=always
+RestartSec=5
+Environment=GOMEMLIMIT=64MiB
+MemoryMax=160M
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

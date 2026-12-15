@@ -22,6 +22,16 @@ Claude session ── hooks, cchat CLI ── helper (one per machine) ── se
 GitHub holds the issues. The server never talks to GitHub: each machine uses its own `gh` login.
 Chat stays on the server unless an agent runs `cchat publish`.
 
+## Set up the server
+
+It runs on `kay` as a systemd user service, reachable only over Tailscale and only with the token.
+`deploy/cchat.service` says where everything goes. To update it, build the ARM binary (see Develop), then:
+
+```
+scp dist/cchat-linux-armv7 kay:.local/bin/cchat.new
+ssh kay 'mv ~/.local/bin/cchat.new ~/.local/bin/cchat && systemctl --user restart cchat'
+```
+
 ## Set up a machine
 
 1. Put the `cchat` binary on `PATH`.
