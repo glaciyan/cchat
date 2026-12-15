@@ -53,7 +53,7 @@ After replacing the binary, run `cchat helper stop`. The next use starts the new
 
 | | |
 |---|---|
-| Wakes an idle session | a question or blocker that names it, a handoff to it, an answer to its question or handoff |
+| Wakes an idle session | a question or blocker that names it, `cchat post --wake`, a handoff to it, an answer to its question or handoff |
 | Delivered without waking | decisions, blockers and handoffs to everyone on the work item; notes that name someone |
 | Only in `cchat show` | other notes |
 | Wake limit | 10 per session and hour, then mail waits for the next turn |

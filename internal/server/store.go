@@ -393,7 +393,7 @@ func (s *Server) post(tx *sql.Tx, r api.PostReq) (out api.PostResp, err error) {
 		inBody = append(inBody, m[1])
 	}
 	urgent := r.Type == "question" || r.Type == "blocker"
-	if err := addNamed(r.To, urgent || r.Type == "handoff"); err != nil {
+	if err := addNamed(r.To, urgent || r.Wake || r.Type == "handoff"); err != nil {
 		return out, err
 	}
 	if len(out.Unknown) > 0 {
@@ -612,6 +612,25 @@ func (s *Server) message(tx *sql.Tx, r api.MessageReq) (api.Message, error) {
 	return m, err
 }
 
+// resolve takes a question off the unanswered list without an answer.
+func (s *Server) resolve(tx *sql.Tx, r api.ResolveReq) (m api.Message, err error) {
+	self, main, err := caller(tx, r.Caller)
+	if err != nil {
+		return m, err
+	}
+	if m, err = s.message(tx, api.MessageReq{ID: r.ID}); err != nil {
+		return m, err
+	}
+	if m.Type != "question" {
+		return m, api.Errorf(400, "[%d] is a %s, only questions can be resolved", m.ID, m.Type)
+	}
+	if _, err := s.joined(tx, main, m.Thread); err != nil {
+		return m, err
+	}
+	_, err = tx.Exec("INSERT INTO resolved(message, agent) VALUES(?,?) ON CONFLICT DO NOTHING", m.ID, self.id)
+	return m, err
+}
+
 func (s *Server) show(tx *sql.Tx, r api.ShowReq) (v api.View, err error) {
 	var th thread
 	self, main, err := caller(tx, r.Caller)
@@ -671,7 +690,8 @@ func (s *Server) show(tx *sql.Tx, r api.ShowReq) (v api.View, err error) {
 		v.Handoff = &m
 	}
 	if v.Questions, err = collect(tx, scanMessage, messageQuery+`WHERE m.thread = ? AND m.type = 'question'
-		AND NOT EXISTS (SELECT 1 FROM messages r WHERE r.reply_to = m.id) ORDER BY m.id DESC LIMIT 5`, th.id); err != nil {
+		AND NOT EXISTS (SELECT 1 FROM messages r WHERE r.reply_to = m.id)
+		AND NOT EXISTS (SELECT 1 FROM resolved x WHERE x.message = m.id) ORDER BY m.id DESC LIMIT 5`, th.id); err != nil {
 		return v, err
 	}
 	if err := tx.QueryRow("SELECT count(*) FROM messages WHERE thread = ?", th.id).Scan(&v.Total); err != nil {

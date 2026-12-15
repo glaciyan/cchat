@@ -61,6 +61,7 @@ type (
 		Type     string   `json:"type"`
 		Body     string   `json:"body"`
 		To       []string `json:"to,omitempty"`
+		Wake     bool     `json:"wake,omitempty"` // wake To whatever the type
 		ReplyTo  int64    `json:"reply_to,omitempty"`
 		ClientID string   `json:"client_id"` // makes retries safe
 	}
@@ -106,6 +107,10 @@ type (
 		Stop bool   `json:"stop,omitempty"`
 	}
 	MessageReq struct {
+		ID int64 `json:"id"`
+	}
+	ResolveReq struct {
+		Caller
 		ID int64 `json:"id"`
 	}
 	PresenceReq struct {

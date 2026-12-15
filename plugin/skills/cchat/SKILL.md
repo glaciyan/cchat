@@ -16,4 +16,4 @@ another session will continue, review or depend on what you do.
 Chat is private to the user's machines. `cchat publish` and `cchat new` write to GitHub, which
 may be public. Issues in other people's repos need the user's agreement first.
 
-Run cchat as its own command, starting with `cchat`. `cchat help` lists everything.
+Run cchat as its own command, starting with `cchat`, and not in parallel with other tool calls. `cchat help` lists everything.

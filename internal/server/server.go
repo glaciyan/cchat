@@ -52,7 +52,9 @@ CREATE INDEX IF NOT EXISTS deliveries_agent ON deliveries(agent, created);
 CREATE TABLE IF NOT EXISTS statuses(
   thread INTEGER NOT NULL REFERENCES threads(id), agent INTEGER NOT NULL REFERENCES agents(id),
   state TEXT NOT NULL, text TEXT NOT NULL, files TEXT NOT NULL, updated INTEGER NOT NULL,
-  PRIMARY KEY(thread, agent));`
+  PRIMARY KEY(thread, agent));
+CREATE TABLE IF NOT EXISTS resolved(
+  message INTEGER PRIMARY KEY REFERENCES messages(id), agent INTEGER NOT NULL REFERENCES agents(id));`
 
 type Server struct {
 	db    *sql.DB
@@ -141,6 +143,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/list", handle(s, s.list))
 	mux.HandleFunc("POST /v1/who", handle(s, s.who))
 	mux.HandleFunc("POST /v1/message", handle(s, s.message))
+	mux.HandleFunc("POST /v1/resolve", handle(s, s.resolve))
 	mux.HandleFunc("POST /v1/sync", handle(s, s.sync))
 	mux.HandleFunc("POST /v1/ack", handle(s, s.ack))
 	mux.HandleFunc("POST /v1/presence", handle(s, s.presence))

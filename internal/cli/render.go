@@ -34,11 +34,13 @@ Messages from teammates, who are other sessions of the same user, reach you by t
   cchat ask @name "question"     wakes them; the answer reaches you later, so carry on or finish your turn
   cchat reply <id> "answer"
   cchat post "text" [--type note|decision|blocker]     notes wake nobody; don't post thanks or acknowledgements
+  cchat post --wake @name "text"     for urgent news that needs no answer; don't use ask for that
+  cchat resolve <id>             close a question that needs no answer any more
   cchat summary "text"           the pinned summary newcomers read first
   cchat handoff [--to @name]     when you stop before the work is finished
   cchat show | list | who | help
 
-Run cchat as its own command, not behind cd, && or timeout. For text with quotes, backticks or several lines, use a quoted heredoc: cchat post <<'EOF'`,
+Run cchat as its own command, not behind cd, && or timeout, and not in parallel with other tool calls: auto mode may reject those. For text with quotes, backticks or several lines, use a quoted heredoc: cchat post <<'EOF'`,
 		me.Name, strings.Join(on, ", "))
 }
 

@@ -42,7 +42,9 @@ issues. Without one, commands mean the work item you joined last.
   cchat release [12]
   cchat post [12] "text" [--type note|decision|blocker] [--to @name]
   cchat ask [12] [@name] "text" [--wait 90s]     without @name it goes to whoever holds the claim
+  cchat post --wake @name "text"                 wakes them, for news that needs no answer
   cchat reply <id> "text"
+  cchat resolve <id>              take a question off the unanswered list
   cchat read <id>                 one message in full
   cchat summary [12] "text"       replace the pinned summary
   cchat handoff [12] [--to @name] <<'EOF'   (run it without input to see the format)
@@ -86,9 +88,10 @@ func init() { // a literal would be an initialisation cycle with addCaller
 		"status":  {named: true, values: []string{"state", "files"}, run: status},
 		"claim":   {named: true, run: claim},
 		"release": {named: true, run: release},
-		"post":    {named: true, values: []string{"type", "to"}, run: post},
+		"post":    {named: true, values: []string{"type", "to", "wake"}, run: post},
 		"ask":     {named: true, values: []string{"to", "wait"}, run: ask},
 		"reply":   {named: true, run: reply},
+		"resolve": {named: true, run: resolve},
 		"read":    {run: read},
 		"summary": {named: true, run: summary},
 		"handoff": {named: true, values: []string{"to"}, run: handoff},
@@ -499,6 +502,12 @@ func (c *call) send(r api.PostReq) (resp api.PostResp, err error) {
 
 func post(c *call) error {
 	r := api.PostReq{Target: c.target(), Type: c.flags["type"], To: names(c.flags["to"])}
+	if w := names(c.flags["wake"]); len(w) > 0 {
+		if len(r.To) > 0 {
+			return errors.New("use either --to or --wake")
+		}
+		r.To, r.Wake = w, true
+	}
 	switch r.Type {
 	case "":
 		r.Type = "note"
@@ -575,6 +584,22 @@ func reply(c *call) error {
 	}
 	_, err = c.send(r)
 	return err
+}
+
+func resolve(c *call) error {
+	id, err := c.messageID()
+	if err != nil {
+		return err
+	}
+	if err := c.none(); err != nil {
+		return err
+	}
+	var m api.Message
+	if err := c.server("/v1/resolve", api.ResolveReq{Caller: c.caller, ID: id}, &m); err != nil {
+		return err
+	}
+	c.say("[%d] no longer counts as unanswered.", m.ID)
+	return nil
 }
 
 func read(c *call) error {

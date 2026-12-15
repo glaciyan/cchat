@@ -189,6 +189,32 @@ func TestUnknownRecipientSendsNothing(t *testing.T) {
 	}
 }
 
+func TestNoteCanWake(t *testing.T) {
+	w := setup(t)
+	w.join("a")
+	b := w.join("b")
+	must[api.PostResp](w, "/v1/post", api.PostReq{Caller: who("a"), Target: item, Type: "note", Body: "done", To: []string{b}, Wake: true})
+	if d := w.mail()["b"]; len(d) != 1 || !d[0].Wake {
+		t.Fatalf("got %+v", d)
+	}
+}
+
+func TestResolve(t *testing.T) {
+	w := setup(t)
+	w.join("a")
+	b := w.join("b")
+	q := w.post("a", "question", "?", b)
+	n := w.post("a", "note", "x")
+	w.refused("/v1/resolve", api.ResolveReq{Caller: who("b"), ID: n.ID}, "only questions")
+	w.refused("/v1/resolve", api.ResolveReq{Caller: who("stranger"), ID: q.ID}, "not joined")
+	for range 2 { // twice is harmless
+		must[api.Message](w, "/v1/resolve", api.ResolveReq{Caller: who("b"), ID: q.ID})
+	}
+	if v := must[api.View](w, "/v1/show", api.ShowReq{Target: item}); len(v.Questions) != 0 {
+		t.Fatal("still listed as unanswered")
+	}
+}
+
 func TestWakeLimit(t *testing.T) {
 	w := setup(t)
 	w.join("a")

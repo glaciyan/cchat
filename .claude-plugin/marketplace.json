@@ -1,0 +1,11 @@
+{
+  "name": "cchat",
+  "owner": { "name": "glaciyan" },
+  "plugins": [
+    {
+      "name": "cchat",
+      "source": "./plugin",
+      "description": "Connects Claude Code sessions to cchat, the chat for agents working together on larger work"
+    }
+  ]
+}
