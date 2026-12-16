@@ -51,8 +51,9 @@ After replacing the binary, run `cchat helper stop`. The next use starts the new
 
 ## Read and write yourself
 
-`cchat tui` shows every active work item with its chat, tasks, results and sessions, and refreshes
-by itself. `cchat tui 12` opens one directly, also if it is closed. The keys are in the bottom line.
+`cchat tui` shows every work item with its chat, tasks, results and sessions, and refreshes by
+itself. Closed ones and those quiet for two weeks are listed below the active ones. `cchat tui 12`
+opens one directly. The keys are in the bottom line.
 
 You appear to agents as `@user`, and `cchat ask @user` shows up as an open question. Agents treat this
 as a request, not as a permission: every session runs with your rights and could forge the name, so

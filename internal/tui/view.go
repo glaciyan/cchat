@@ -113,7 +113,7 @@ func (m *Model) drawChat(b *strings.Builder, p printer) int {
 		p(2, "%s\n", clean(s))
 	}
 	if n := m.view.Total - len(m.view.Messages); n > 0 {
-		p(0, "%s\n", dim.Render(fmt.Sprintf("%d earlier messages are not loaded", n)))
+		p(0, "%s\n", dim.Render(fmt.Sprintf("%d earlier messages, scroll up to load them", n)))
 	}
 	if len(m.view.Messages) == 0 {
 		p(0, "%s", dim.Render("No messages yet."))
@@ -232,8 +232,12 @@ func fit(s string, w int) string {
 // drawList returns exactly rows lines with the work items, two lines each.
 func (m Model) drawList(w, rows int) []string {
 	out := []string{fit(bold.Render("cchat"), w)}
-	at := 0
+	at, past := 0, false
 	for _, t := range m.threads {
+		if !past && t.Past(m.now()) {
+			past = true
+			out = append(out, fit(dim.Render("── Past "+strings.Repeat("─", w)), w))
+		}
 		if t.Target == m.at {
 			at = len(out)
 		}
@@ -258,6 +262,9 @@ func (m Model) drawList(w, rows int) []string {
 			head = style.Render(ansi.Strip(head))
 		}
 		who := "unclaimed"
+		if t.IssueState == "closed" {
+			who = "closed"
+		}
 		if t.Claim != "" {
 			who = "@" + line(t.Claim)
 		}
@@ -265,7 +272,7 @@ func (m Model) drawList(w, rows int) []string {
 		out = append(out, head, fit(dim.Render("  "+line(short)+" · "+who+" · "+api.Ago(t.Updated, m.now())), w))
 	}
 	if len(m.threads) == 0 {
-		out = append(out, fit(dim.Render("No active work"), w))
+		out = append(out, fit(dim.Render("No work items yet"), w))
 	}
 	if skip := at + 2 - rows; skip > 0 { // keep the open one in sight
 		out = out[skip:]
