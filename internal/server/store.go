@@ -813,10 +813,11 @@ func (s *Server) public(a agent) api.Agent {
 	return api.Agent{Name: a.name, Machine: a.machine, Project: a.project, State: s.state(a), Active: a.active}
 }
 
-// list returns threads worth joining: not closed on GitHub and touched in the last two weeks.
+// list returns threads worth joining, not closed on GitHub and touched in the
+// last two weeks, or all of them if asked for past ones too.
 func (s *Server) list(tx *sql.Tx, r api.ListReq) (out []api.Thread, err error) {
-	return s.threads(tx, "WHERE (? = '' OR t.project = ?) AND t.issue_state <> 'closed' AND t.updated > ? ORDER BY t.updated DESC",
-		r.Project, r.Project, s.now().Add(-14*24*time.Hour).Unix())
+	return s.threads(tx, "WHERE (? = '' OR t.project = ?) AND (? OR t.issue_state <> 'closed' AND t.updated > ?) ORDER BY t.updated DESC",
+		r.Project, r.Project, r.Past, s.now().Add(-api.Forgotten).Unix())
 }
 
 func (s *Server) who(tx *sql.Tx, r api.ListReq) (out []api.Agent, err error) {

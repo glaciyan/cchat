@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"fmt"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
@@ -236,6 +237,43 @@ func TestMessagesCantControlTheTerminal(t *testing.T) {
 func TestEmptyServer(t *testing.T) {
 	s := setup(t)
 	s.open(api.Target{})
-	s.shows("No active work", "No work item is open")
+	s.shows("No work items yet", "No work item is open")
 	s.keys("enter", "r", "down", "2")
+}
+
+func TestPastWorkItemsAreListed(t *testing.T) {
+	s := setup(t)
+	s.join("a", first, "Login")
+	s.post("a", "note", "all shipped", first)
+	s.join("b", second, "Export")
+	s.call("/v1/sync", api.SyncReq{Project: "me/app", Open: []api.Issue{{Number: 2, Title: "Export"}}}, &api.Empty{})
+	s.post("a", "note", "a late remark makes the closed one the newest", first)
+	s.open(api.Target{})
+	if s.m.at != second {
+		t.Fatalf("a closed work item was opened first: %s", s.m.at)
+	}
+	s.shows("── Past", "#1 Login", "closed")
+	s.keys("down")
+	s.shows("me/app#1", "all shipped")
+	s.keys("enter", "nice", "enter")
+	s.shows("Sent [", "nice")
+}
+
+func TestScrollingUpLoadsTheWholeChat(t *testing.T) {
+	s := setup(t)
+	s.join("a", first, "Login")
+	for i := range keep + 50 {
+		s.post("a", "note", fmt.Sprintf("message number %d.", i+1), first)
+	}
+	s.open(first)
+	s.shows("message number 250.")
+	s.keys("g")
+	if n := len(s.m.view.Messages); n != keep+50 {
+		t.Fatalf("%d messages are loaded", n)
+	}
+	s.shows("message number 51.") // still where the user was reading
+	s.keys("g")
+	s.shows("message number 1.")
+	s.send(s.m.load()())
+	s.shows("message number 1.")
 }

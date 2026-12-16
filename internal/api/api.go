@@ -105,6 +105,7 @@ type (
 	}
 	ListReq struct {
 		Project string `json:"project,omitempty"` // empty = all projects
+		Past    bool   `json:"past,omitempty"`    // also closed and long quiet ones
 	}
 	SyncReq struct {
 		Project string  `json:"project"`

@@ -24,7 +24,7 @@ import (
 
 const (
 	every       = 2 * time.Second // between refreshes
-	keep        = 200             // messages loaded per work item
+	keep        = 200             // messages loaded at first, more on scrolling up
 	composeRows = 3
 )
 
@@ -74,6 +74,7 @@ type Model struct {
 	at      api.Target // the open work item
 	extra   api.Target // asked for on the command line; may be missing from the list
 	tab     tab
+	limit   int // messages to load
 	view    api.View
 	tasks   []api.Task
 	log     api.Log
@@ -104,7 +105,7 @@ func New(client *api.Client, open api.Target) Model {
 	st := in.Styles()
 	st.Focused.CursorLine = lipgloss.NewStyle()
 	in.SetStyles(st)
-	return Model{client: client, now: time.Now, at: open, extra: open, input: in, body: viewport.New(),
+	return Model{client: client, now: time.Now, at: open, extra: open, limit: keep, input: in, body: viewport.New(),
 		seen: map[api.Target]int64{}, drafts: map[api.Target]draft{}, loading: true}
 }
 
@@ -129,19 +130,29 @@ func (m Model) call(path string, req, resp any) error {
 
 // load fetches what is on screen.
 func (m Model) load() tea.Cmd {
-	at, tab := m.at, m.tab
+	at, tab, limit := m.at, m.tab, m.limit
 	return func() tea.Msg {
 		s := snapshot{target: at, tab: tab}
-		if s.err = m.call("/v1/list", api.ListReq{}, &s.threads); s.err != nil {
+		if s.err = m.call("/v1/list", api.ListReq{Past: true}, &s.threads); s.err != nil {
 			return s
 		}
+		now := m.now()
+		slices.SortStableFunc(s.threads, func(a, b api.Thread) int { // each part stays newest first
+			switch {
+			case a.Past(now) == b.Past(now):
+				return 0
+			case a.Past(now):
+				return 1
+			}
+			return -1
+		})
 		if at.Ref == "" {
 			if len(s.threads) == 0 {
 				return s
 			}
 			at = s.threads[0].Target
 		}
-		if s.err = m.call("/v1/show", api.ShowReq{Target: at, Limit: keep}, &s.view); s.err != nil {
+		if s.err = m.call("/v1/show", api.ShowReq{Target: at, Limit: limit}, &s.view); s.err != nil {
 			return s
 		}
 		switch tab {
@@ -194,7 +205,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.MouseWheelMsg:
 		var cmd tea.Cmd
 		m.body, cmd = m.body.Update(msg)
-		return m, cmd
+		return m, tea.Batch(cmd, m.loadOlder())
 	case tea.KeyPressMsg:
 		return m.key(msg)
 	}
@@ -236,12 +247,27 @@ func (m *Model) receive(s snapshot) {
 	}
 	m.at = s.view.Thread.Target
 	follow := m.view.Thread.Target != m.at || m.body.AtBottom()
+	older := m.view.Thread.Target == m.at && len(m.view.Messages) > 0 && len(s.view.Messages) > 0 &&
+		s.view.Messages[0].ID < m.view.Messages[0].ID
+	fromEnd := m.body.TotalLineCount() - m.body.YOffset()
 	m.view, m.tasks, m.log = s.view, s.tasks, s.log
 	if m.at == m.extra && !slices.ContainsFunc(m.threads, func(t api.Thread) bool { return t.Target == m.at }) {
 		m.threads = append(m.threads, s.view.Thread)
 	}
 	m.seen[m.at] = max(m.seen[m.at], m.view.Thread.Updated)
-	m.redraw(follow)
+	m.redraw(follow && !older)
+	if older && m.tab == chat { // keep showing what was on screen
+		m.body.SetYOffset(m.body.TotalLineCount() - fromEnd)
+	}
+}
+
+// loadOlder fetches more of the chat once its beginning is on screen.
+func (m *Model) loadOlder() tea.Cmd {
+	if m.tab != chat || !m.body.AtTop() || len(m.view.Messages) < m.limit || len(m.view.Messages) >= m.view.Total {
+		return nil
+	}
+	m.limit *= 3
+	return m.refresh()
 }
 
 func (m *Model) say(failed bool, format string, a ...any) {
@@ -271,7 +297,7 @@ func (m Model) key(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, tea.Quit
 	case "pgup":
 		m.body.PageUp()
-		return m, nil
+		return m, m.loadOlder()
 	case "pgdown":
 		m.body.PageDown()
 		return m, nil
@@ -294,6 +320,7 @@ func (m Model) key(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m.show(tab(s[0] - '1'))
 	case "home", "g":
 		m.body.GotoTop()
+		return m, m.loadOlder()
 	case "end", "G":
 		m.body.GotoBottom()
 	case "enter", "tab", "i":
@@ -351,7 +378,7 @@ func (m Model) move(by int) (tea.Model, tea.Cmd) {
 	}
 	m.drafts[m.at] = draft{m.input.Value(), m.reply}
 	d := m.drafts[next]
-	m.at, m.reply, m.notice = next, d.reply, ""
+	m.at, m.reply, m.notice, m.limit = next, d.reply, "", keep
 	m.input.SetValue(d.text)
 	m.view, m.tasks, m.log = api.View{}, nil, api.Log{}
 	m.redraw(true)
