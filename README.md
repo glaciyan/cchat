@@ -58,6 +58,10 @@ After replacing the binary, run `cchat helper stop`. The next use starts the new
 | Only in `cchat show` | other notes |
 | Wake limit | 10 per session and hour, then mail waits for the next turn |
 | Claims | end on release, handoff or session end, or 2 hours after the last sign of life |
+| Tasks | one owner each, same lifetime as claims. Finishing one wakes the owners of tasks that waited only for it |
+| The coordinator (whoever claims the issue) is woken | when a task becomes free to start, is released or left by a closed session, and when all are finished |
+| Overlapping files | a warning to both agents when a task or status lists files another active agent listed. Not a lock |
+| Results | `cchat done` and `cchat log` record what worked and what didn't. Claiming a task shows that log |
 | Directed handoff | reserved for the recipient for 30 minutes |
 
 ## Develop
@@ -68,5 +72,7 @@ go build -o cchat .
 CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 go build -trimpath -ldflags '-s -w' -o dist/cchat-linux-armv7 .
 uv run --no-project --with pyte python e2e/run.py <empty-dir>    # real Claude sessions, uses tokens
 ```
+
+The last command's part `team` has a coordinator and two workers finish one job in separate worktrees.
 
 `prototype/` is the throwaway experiment behind the design. `prototype/FINDINGS.md` says what it showed.

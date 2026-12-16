@@ -40,6 +40,13 @@ Messages from teammates, who are other sessions of the same user, reach you by t
   cchat handoff [--to @name]     when you stop before the work is finished
   cchat show | list | who | help
 
+With several agents on one issue, its claim holder coordinates and the others take tasks:
+  cchat task "title" [--after T1] [--files a,b]     add a task
+  cchat claim T3                 take a task; shows what was already tried
+  cchat done T3 --result worked|failed|unclear|dropped "what came out"     also wakes whoever waited for it
+  cchat log [--result failed "what was tried, numbers, why"]     read or add to what worked and what didn't
+Agents that change code at the same time each need their own git worktree and branch. The coordinator merges. Before you coordinate or take a task, read: cchat help team
+
 Run cchat as its own command, not behind cd, && or timeout, and not in parallel with other tool calls: auto mode may reject those. For text with quotes, backticks or several lines, use a quoted heredoc: cchat post <<'EOF'`,
 		me.Name, strings.Join(on, ", "))
 }
@@ -78,7 +85,14 @@ func quote(body string) string {
 }
 
 func heading(m api.Message) string {
-	s := fmt.Sprintf("[%d] %s from @%s in %s", m.ID, m.Type, m.Author, m.Thread)
+	kind := m.Type
+	if m.Result != "" {
+		kind += " (" + m.Result + ")"
+		if m.Task != 0 {
+			kind += fmt.Sprintf(" for T%d", m.Task)
+		}
+	}
+	s := fmt.Sprintf("[%d] %s from @%s in %s", m.ID, kind, m.Author, m.Thread)
 	if m.ReplyTo != 0 {
 		s += fmt.Sprintf(", answering [%d]", m.ReplyTo)
 	}
@@ -105,6 +119,8 @@ func renderMail(ds []api.Delivery) string {
 		switch m.Type {
 		case "question":
 			fmt.Fprintf(&b, "Answer with: cchat reply %d \"...\"\n", m.ID)
+		case "result":
+			fmt.Fprintf(&b, "All tasks: cchat tasks %s\n", m.Thread.Ref)
 		case "handoff":
 			fmt.Fprintf(&b, "To take it over: cchat claim %s\nIf it was meant for you and you won't take it, say why: cchat reply %d \"...\"\n", m.Thread.Ref, m.ID)
 		}
@@ -172,8 +188,25 @@ func renderView(v api.View, now time.Time) string {
 			if a.Name == v.You {
 				you = " (you)"
 			}
-			p("  %s%s", renderAgent(a, now), you)
+			branch := ""
+			if a.Branch != "" {
+				branch = ", branch " + a.Branch
+			}
+			p("  %s%s%s", renderAgent(a, now), branch, you)
 		}
+	}
+	if len(v.Tasks) > 0 || v.Finished > 0 {
+		p("\nTasks (%d open, %d finished: cchat tasks):", len(v.Tasks), v.Finished)
+		for i, t := range v.Tasks {
+			if i == 40 {
+				p("  and %d more", len(v.Tasks)-i)
+				break
+			}
+			p("  %s", renderTask(t))
+		}
+	}
+	if v.Tried > 0 {
+		p("\n%d result(s) logged, read them before trying something new: cchat log", v.Tried)
 	}
 	if len(v.Statuses) > 0 {
 		p("\nStatus:")

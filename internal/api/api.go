@@ -53,6 +53,7 @@ type (
 	JoinReq struct {
 		Caller
 		Target
+		Place
 		Issue *Issue `json:"issue,omitempty"`
 	}
 	PostReq struct {
@@ -63,7 +64,10 @@ type (
 		To       []string `json:"to,omitempty"`
 		Wake     bool     `json:"wake,omitempty"` // wake To whatever the type
 		ReplyTo  int64    `json:"reply_to,omitempty"`
-		ClientID string   `json:"client_id"` // makes retries safe
+		ClientID string   `json:"client_id"`        // makes retries safe
+		Result   string   `json:"result,omitempty"` // for type result: one of Results
+		Task     int64    `json:"task,omitempty"`   // the task a result belongs to
+		Finish   bool     `json:"finish,omitempty"` // the result finishes Task
 	}
 	Recipient struct {
 		Name string `json:"name"`
@@ -75,11 +79,15 @@ type (
 		Recipients []Recipient `json:"recipients,omitempty"`
 		Unknown    []string    `json:"unknown,omitempty"`
 		Released   bool        `json:"released,omitempty"`
+		Finished   bool        `json:"finished,omitempty"`
+		Notes      []string    `json:"notes,omitempty"`
+		Ready      []Task      `json:"ready,omitempty"` // after finishing a task: what can start now
 		Queued     bool        `json:"queued,omitempty"`
 	}
 	StatusReq struct {
 		Caller
 		Target
+		Place
 		State string   `json:"state"`
 		Text  string   `json:"text"`
 		Files []string `json:"files,omitempty"`
@@ -87,6 +95,7 @@ type (
 	TextReq struct {
 		Caller
 		Target
+		Place
 		Text string `json:"text,omitempty"`
 	}
 	ShowReq struct {
@@ -134,6 +143,7 @@ type Agent struct {
 	Project string `json:"project"`
 	State   string `json:"state"`
 	Active  int64  `json:"active"`
+	Place
 }
 
 type Status struct {
@@ -153,6 +163,8 @@ type Message struct {
 	Body    string `json:"body"`
 	ReplyTo int64  `json:"reply_to,omitempty"`
 	Created int64  `json:"created"`
+	Result  string `json:"result,omitempty"`
+	Task    int64  `json:"task,omitempty"`
 }
 
 type Delivery struct {
@@ -179,7 +191,10 @@ type View struct {
 	You       string    `json:"you,omitempty"`
 	Agents    []Agent   `json:"agents,omitempty"`
 	Statuses  []Status  `json:"statuses,omitempty"`
-	Handoff   *Message  `json:"handoff,omitempty"` // only while nobody picked it up
+	Tasks     []Task    `json:"tasks,omitempty"`    // unfinished ones
+	Finished  int       `json:"finished,omitempty"` // number of finished tasks
+	Tried     int       `json:"tried,omitempty"`    // number of log entries
+	Handoff   *Message  `json:"handoff,omitempty"`  // only while nobody picked it up
 	Questions []Message `json:"questions,omitempty"`
 	Messages  []Message `json:"messages,omitempty"`
 	Total     int       `json:"total"`

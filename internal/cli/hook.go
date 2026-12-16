@@ -91,7 +91,8 @@ func hook(kind string, stdin io.Reader, stdout, stderr io.Writer) int {
 			emit("SubagentStart", map[string]any{"additionalContext": fmt.Sprintf(
 				"On cchat, the user's chat for their agents, you are @%s, working for @%s on %s. You don't need it for "+
 					"ordinary work: your result goes back to @%s as usual. Use `cchat post`, `cchat ask @name` or `cchat show` "+
-					"only to share something other sessions need to know.", me.Name, parent, me.Threads[0].Target, parent)})
+					"only to share something other sessions need to know. If your instructions name a task such as T3, run "+
+					"`cchat claim T3` first and end with `cchat done T3 --result worked|failed|unclear \"what came out\"`.", me.Name, parent, me.Threads[0].Target, parent)})
 		}
 
 	case "substop":

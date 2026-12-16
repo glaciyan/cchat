@@ -12,6 +12,8 @@ another session will continue, review or depend on what you do.
 2. `cchat claim` before changing things, and keep `cchat status` current.
 3. If you stop before the work is finished, leave a `cchat handoff`. Push your branch first if
    the next session may run on another machine.
+4. When several agents share one issue, run `cchat help team` first. It covers tasks,
+   worktrees, merging, and how to run many experiments in parallel.
 
 Chat is private to the user's machines. `cchat publish` and `cchat new` write to GitHub, which
 may be public. Issues in other people's repos need the user's agreement first.
