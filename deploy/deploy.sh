@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
 # Updates the cchat server, and puts the client programs there for install.sh to fetch.
 #
-#   deploy/deploy.sh [SSH-HOST]      default: kay
+#   deploy/deploy.sh SSH-HOST
+#
+# The host needs python3 and a running server, set up with deploy/cchat.service.
 #
 # It builds what is checked out, which must be the same as origin/main. The new server is
 # first tried on a copy of the database. If the real one then doesn't answer, the
 # previous version comes back.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-host=${1:-kay}
+host=${1:?usage: deploy/deploy.sh SSH-HOST}
 
 git fetch -q origin main
 if [ -n "$(git status --porcelain)" ] || [ "$(git rev-parse HEAD)" != "$(git rev-parse origin/main)" ]; then
@@ -16,14 +18,20 @@ if [ -n "$(git status --porcelain)" ] || [ "$(git rev-parse HEAD)" != "$(git rev
 	exit 1
 fi
 commit=$(git rev-parse --short HEAD)
+case $(ssh -n "$host" uname -sm) in
+"Linux x86_64") server=(GOARCH=amd64) ;;
+"Linux aarch64") server=(GOARCH=arm64) ;;
+"Linux armv7l") server=(GOARCH=arm GOARM=7) ;;
+*) echo "Can't reach $host, or don't know how to build for it." >&2; exit 1 ;;
+esac
 go vet ./... && go test ./...
 
-build() { CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags '-s -w' -o "$out/$1" .; }
+build() { env CGO_ENABLED=0 GOOS=linux "${@:2}" go build -trimpath -ldflags '-s -w' -o "$out/$1" .; }
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
-GOARCH=arm GOARM=7 build cchat-server
-GOARCH=amd64 build cchat-linux-amd64
-GOARCH=arm64 build cchat-linux-arm64
+build cchat-server "${server[@]}"
+build cchat-linux-amd64 GOARCH=amd64
+build cchat-linux-arm64 GOARCH=arm64
 cp deploy/install.sh "$out/"
 echo "$commit" > "$out/COMMIT"
 (cd "$out" && sha256sum cchat-* install.sh COMMIT > SHA256SUMS)

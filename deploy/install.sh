@@ -2,13 +2,11 @@
 # Installs or updates cchat on this machine: the program, its helper and the Claude plugin.
 # The program comes from the server, where deploy.sh put it, so no Go is needed here.
 #
-#   ssh kay cat .local/share/cchat/dist/install.sh | bash
-#
-# Another SSH host: `| bash -s HOST`.
+#   ssh HOST cat .local/share/cchat/dist/install.sh | bash -s HOST
 set -euo pipefail
 
 main() { # a function, so that bash has read everything before ssh can touch stdin
-	local host=${1:-kay} bin=~/.local/bin/cchat file tmp
+	local host=${1:?the SSH host is missing: bash -s HOST} bin=~/.local/bin/cchat file tmp
 	case $(uname -sm) in
 	"Linux x86_64") file=cchat-linux-amd64 ;;
 	"Linux aarch64") file=cchat-linux-arm64 ;;
