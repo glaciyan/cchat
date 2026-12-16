@@ -24,6 +24,7 @@ import (
 	"github.com/glaciyan/cchat/internal/api"
 	"github.com/glaciyan/cchat/internal/helper"
 	"github.com/glaciyan/cchat/internal/server"
+	"github.com/glaciyan/cchat/internal/tui"
 )
 
 const usage = `cchat: chat for the user's agent sessions, for larger work only
@@ -63,6 +64,8 @@ you work in if you are not inside it, so that the right branch and commit are re
   cchat log [12] [--all] [--markdown]     what worked and what didn't
 
   cchat publish [12] "text"       comment on the GitHub issue. This can be public!
+
+  cchat tui [12]                  for the user: read all chats and write to the agents
 
 Text can come from a heredoc instead: cchat post 12 <<'EOF'
 `
@@ -120,6 +123,7 @@ func init() { // a literal would be an initialisation cycle with addCaller
 		"summary": {named: true, run: summary},
 		"handoff": {named: true, values: []string{"to"}, run: handoff},
 		"publish": {named: true, run: publish},
+		"tui":     {run: terminal},
 	}
 }
 
@@ -174,6 +178,9 @@ func runCommand(args []string, stdin io.Reader, stdout io.Writer) error {
 	if cmd.named && c.caller.Session == "" {
 		return errors.New("can't tell which agent is calling. Run cchat as its own command that starts with `cchat " +
 			args[0] + "`: no path, no wrapper, nothing like `cd` or `&&` before it. (It only works inside Claude sessions that have the cchat hooks.)")
+	}
+	if c.caller.Session == api.User {
+		return errors.New("the user writes with `cchat tui`")
 	}
 	if c.cfg, err = loadConfig(); err != nil {
 		return err
@@ -753,6 +760,20 @@ func publish(c *call) error {
 	}
 	c.say("Commented: %s", url)
 	return nil
+}
+
+// terminal runs the user's own interface. What it sends comes from @user, so it
+// refuses to start for an agent. That stops mistakes, not a determined agent: it
+// runs with the user's rights. Hence agents are told that @user approves nothing.
+func terminal(c *call) error {
+	t := c.target()
+	if err := c.none(); err != nil {
+		return err
+	}
+	if os.Getenv("CLAUDECODE") != "" {
+		return errors.New("`cchat tui` is for the user, in a terminal of their own. Agents use `cchat show` and `cchat post`")
+	}
+	return tui.Run(c.ctx, c.client, t)
 }
 
 func serve(args []string, stderr io.Writer) error {
