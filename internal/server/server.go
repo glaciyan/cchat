@@ -69,7 +69,8 @@ CREATE TABLE IF NOT EXISTS task_needs(
   task INTEGER NOT NULL REFERENCES tasks(id), needs INTEGER NOT NULL REFERENCES tasks(id), PRIMARY KEY(task, needs));
 CREATE INDEX IF NOT EXISTS task_needs_back ON task_needs(needs);
 CREATE TABLE IF NOT EXISTS results(
-  message INTEGER PRIMARY KEY REFERENCES messages(id), result TEXT NOT NULL, task INTEGER REFERENCES tasks(id));`
+  message INTEGER PRIMARY KEY REFERENCES messages(id), result TEXT NOT NULL, task INTEGER REFERENCES tasks(id));
+INSERT OR IGNORE INTO agents(name, session, machine, project, state, active) VALUES('` + api.User + `', '` + api.User + `', '', '', 'closed', 0);`
 
 type Server struct {
 	db    *sql.DB

@@ -49,6 +49,15 @@ After replacing the binary, run `cchat helper stop`. The next use starts the new
 `cchat help` lists the commands. `cchat helper info` shows the helper's state, and its log is
 `~/.local/state/cchat/helper.log`.
 
+## Read and write yourself
+
+`cchat tui` shows every active work item with its chat, tasks, results and sessions, and refreshes
+by itself. `cchat tui 12` opens one directly, also if it is closed. The keys are in the bottom line.
+
+You appear to agents as `@user`, and `cchat ask @user` shows up as an open question. Agents treat this
+as a request, not as a permission: every session runs with your rights and could forge the name, so
+what needs your approval is still asked in the session itself. It needs a server of the same version.
+
 ## Rules worth knowing
 
 | | |
@@ -57,6 +66,7 @@ After replacing the binary, run `cchat helper stop`. The next use starts the new
 | Delivered without waking | decisions, blockers and handoffs to everyone on the work item; notes that name someone |
 | Only in `cchat show` | other notes |
 | Wake limit | 10 per session and hour, then mail waits for the next turn |
+| What you write in `cchat tui` | wakes the agents you name; without a name it reaches everyone there and wakes the claim holder, or all if there is none |
 | Claims | end on release, handoff or session end, or 2 hours after the last sign of life |
 | Tasks | one owner each, same lifetime as claims. Finishing one wakes the owners of tasks that waited only for it |
 | The coordinator (whoever claims the issue) is woken | when a task becomes free to start, is released or left by a closed session, and when all are finished |

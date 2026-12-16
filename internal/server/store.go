@@ -144,7 +144,7 @@ func (s *Server) joined(tx *sql.Tx, main agent, t api.Target) (thread, error) {
 		return th, s.fill(tx, &th)
 	}
 	th, err := s.findThread(tx, t)
-	if err != nil {
+	if err != nil || main.session == api.User {
 		return th, err
 	}
 	var n int
@@ -418,7 +418,8 @@ func (s *Server) post(tx *sql.Tx, r api.PostReq) (out api.PostResp, err error) {
 	for _, m := range mention.FindAllStringSubmatch(r.Body, -1) {
 		inBody = append(inBody, m[1])
 	}
-	urgent := r.Type == "question" || r.Type == "blocker"
+	fromUser := self.session == api.User
+	urgent := r.Type == "question" || r.Type == "blocker" || fromUser
 	if err := addNamed(r.To, urgent || r.Wake || r.Type == "handoff"); err != nil {
 		return out, err
 	}
@@ -429,7 +430,7 @@ func (s *Server) post(tx *sql.Tx, r api.PostReq) (out api.PostResp, err error) {
 		return out, err
 	}
 	if original != nil {
-		if err := addNamed([]string{original.Author}, original.Type == "question" || original.Type == "handoff"); err != nil {
+		if err := addNamed([]string{original.Author}, fromUser || original.Type == "question" || original.Type == "handoff"); err != nil {
 			return out, err
 		}
 	}
@@ -438,6 +439,20 @@ func (s *Server) post(tx *sql.Tx, r api.PostReq) (out api.PostResp, err error) {
 			return out, err
 		} else if h != nil && h.session != self.session {
 			add(*h, true)
+		}
+	}
+	if fromUser && r.Type != "reply" && len(to) == 0 {
+		// To everyone here. The claim holder is woken to act on it, or all if there is none.
+		h, err := s.holder(tx, &th)
+		if err != nil {
+			return out, err
+		}
+		members, err := queryAgents(tx, "JOIN members m ON m.agent = a.id WHERE m.thread = ? AND a.state <> 'closed'", th.id)
+		if err != nil {
+			return out, err
+		}
+		for _, a := range members {
+			add(a, h == nil || h.id == a.id)
 		}
 	}
 	if r.Type == "decision" || r.Type == "blocker" || r.Type == "handoff" {
@@ -506,6 +521,9 @@ func (s *Server) post(tx *sql.Tx, r api.PostReq) (out api.PostResp, err error) {
 
 // deliver puts a message in an agent's mail and says how it will arrive.
 func (s *Server) deliver(tx *sql.Tx, message int64, a agent, wake bool) (string, error) {
+	if a.session == api.User { // nothing fetches mail for them, they read the work item itself
+		return "the user, sees it in `cchat tui`", nil
+	}
 	now, limited := s.now().Unix(), false
 	if wake {
 		var n int
