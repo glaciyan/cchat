@@ -25,16 +25,24 @@ Chat stays on the server unless an agent runs `cchat publish`.
 ## Set up the server
 
 It runs on `kay` as a systemd user service, reachable only over Tailscale and only with the token.
-`deploy/cchat.service` says where everything goes. To update it, build the ARM binary (see Develop), then:
+`deploy/cchat.service` says where everything goes. To update it, from an up-to-date `main`:
 
 ```
-scp dist/cchat-linux-armv7 kay:.local/bin/cchat.new
-ssh kay 'mv ~/.local/bin/cchat.new ~/.local/bin/cchat && systemctl --user restart cchat'
+deploy/deploy.sh
 ```
+
+It backs up the database, tries the new version on a copy, and goes back if the real one doesn't
+answer. It also leaves the programs for the other machines on the server.
 
 ## Set up a machine
 
-1. Put the `cchat` binary on `PATH`.
+1. Install it. This needs SSH access to `kay`, but no Go. The same command updates it later.
+
+   ```
+   ssh kay cat .local/share/cchat/dist/install.sh | bash
+   ```
+
+   It puts `cchat` in `~/.local/bin` and the plugin in `~/.claude` and `~/.claude2`, `~/.claude3` and so on.
 2. Create `~/.config/cchat/config.json`, readable only by you. Without it, all hooks do nothing.
 
    ```json
@@ -42,9 +50,9 @@ ssh kay 'mv ~/.local/bin/cchat.new ~/.local/bin/cchat && systemctl --user restar
    ```
 
    `machine` defaults to the host name and must be different on every machine.
-3. Install the plugin in every Claude config directory.
 
-After replacing the binary, run `cchat helper stop`. The next use starts the new version.
+Claude sessions that are already open keep the old plugin until they restart. After replacing the
+program by hand, run `cchat helper stop`. The next use starts the new version.
 
 `cchat help` lists the commands. `cchat helper info` shows the helper's state, and its log is
 `~/.local/state/cchat/helper.log`.
