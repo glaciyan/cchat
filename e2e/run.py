@@ -2,7 +2,8 @@
 
     go build -o cchat . && uv run --no-project --with pyte python e2e/run.py <empty-dir> [model] [part,part]
 
-Parts: restart, compact, handoff, resume, permission, hint. Default: all.
+Parts: restart, compact, handoff, resume, permission, hint, team. Default: all.
+`team` works in a fresh repo, which Claude would ask to trust, so its sessions are non-interactive ones that stay open.
 Uses your Claude login and tokens. cchat's own config and state go to <empty-dir>.
 Transcripts stay in the Claude config dir; their ids are in <empty-dir>/sessions.txt.
 """
@@ -12,13 +13,14 @@ import pyte
 
 REPO = Path(__file__).resolve().parent.parent
 BASE = Path(sys.argv[1]).resolve(); MODEL = sys.argv[2] if len(sys.argv) > 2 else "sonnet"
-PARTS = sys.argv[3].split(",") if len(sys.argv) > 3 else ["restart", "compact", "handoff", "resume", "permission", "hint"]
+PARTS = sys.argv[3].split(",") if len(sys.argv) > 3 else ["restart", "compact", "handoff", "resume", "permission", "hint", "team"]
 PORT = 17420
 (BASE / "config").mkdir(parents=True); (BASE / "state").mkdir()
 (BASE / "token").write_text(uuid.uuid4().hex)
 (BASE / "config/config.json").write_text(json.dumps({"server": f"http://127.0.0.1:{PORT}", "token": (BASE / "token").read_text(), "machine": "testdesk"}))
 ENV = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE") or k == "CLAUDE_CONFIG_DIR"}
 ENV.update(CCHAT_CONFIG_DIR=str(BASE / "config"), CCHAT_STATE_DIR=str(BASE / "state"), PATH=f"{REPO}:{ENV['PATH']}", TERM="xterm-256color")
+BRANCH = subprocess.run(["git", "branch", "--show-current"], cwd=REPO, capture_output=True, text=True).stdout.strip()
 results = []
 
 def check(what, ok, detail=""):
@@ -34,6 +36,10 @@ def q(sql, *a):
     finally: db.close()
 
 def cli(*a): return subprocess.run([REPO / "cchat", *a], env=ENV, cwd=REPO, capture_output=True, text=True)
+
+def environ(pid): # which cchat config a process uses: other sessions on this machine have waiters too
+    try: return dict(x.split("=", 1) for x in Path(f"/proc/{pid}/environ").read_text().split("\0") if "=" in x).get("CCHAT_CONFIG_DIR")
+    except OSError: return None
 
 class Session:
     all = []
@@ -57,6 +63,22 @@ class Session:
     def name(self): r = q("SELECT name FROM agents WHERE session=? AND agent_id=''", self.sid); return r[0][0] if r else None
     def exit(self): self.prompt("/exit"); pump(3)
 
+class Worker:
+    """A non-interactive session that stays open between turns, so it can be woken."""
+    def __init__(self, cwd, prompt):
+        self.sid = str(uuid.uuid4()); self.log = BASE / f"worker-{self.sid}.jsonl"
+        self.p = subprocess.Popen(["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+            "--setting-sources", "", "--strict-mcp-config", "--plugin-dir", str(REPO / "plugin"), "--model", MODEL, "--session-id", self.sid,
+            "--permission-mode", "acceptEdits", "--settings", json.dumps({"permissions": {"allow": ["Bash(cchat *)", "Bash(git *)", "Bash(python3 *)", "EnterWorktree", "ExitWorktree", "Skill"]}})],
+            cwd=cwd, env=ENV, stdin=subprocess.PIPE, stdout=open(self.log, "w"), stderr=subprocess.STDOUT, text=True)
+        self.p.stdin.write(json.dumps({"type": "user", "message": {"role": "user", "content": prompt}}) + "\n"); self.p.stdin.flush()
+    name = Session.name; state = Session.state
+    def exit(self):
+        if self.p.poll() is not None: return
+        self.p.stdin.close()
+        try: self.p.wait(30)
+        except subprocess.TimeoutExpired: self.p.kill()
+
 def pump(secs):
     end = time.time() + secs
     while time.time() < end:
@@ -75,7 +97,7 @@ def until(f, timeout=120):
 def wait_idle(*ss): return until(lambda: all(s.state() == "idle" for s in ss))
 def msgs(kind): return q("SELECT m.id, a.name, m.body, coalesce(m.reply_to,0) FROM messages m JOIN agents a ON a.id=m.author WHERE type=? ORDER BY m.id", kind)
 
-server = start_server()
+server = start_server(); team = []
 try:
     a = Session(); b = Session()
     a.prompt("Join the cchat work item `general`, claim it and set a status saying you are testing. Then finish your turn."); 
@@ -111,7 +133,7 @@ try:
         t = until(lambda: q("SELECT 1 FROM threads t JOIN agents x ON x.id=t.claim WHERE x.name=?", B))
         check("handoff is accepted by the other session", t and msgs("handoff"), f"{t}s")
         check("the recipient does the remaining work", until(lambda: any(m[1] == B and "7" in m[2] for m in msgs("note"))))
-        check("handoff has code state", msgs("handoff") and "branch build-cchat" in msgs("handoff")[-1][2]); wait_idle(a, b)
+        check("handoff has code state", msgs("handoff") and f"branch {BRANCH}" in msgs("handoff")[-1][2]); wait_idle(a, b)
 
     if "resume" in PARTS:
         b.exit(); check("closed session is reported closed", until(lambda: b.state() == "closed", 20))
@@ -139,9 +161,32 @@ try:
         check("unjoined session gets only the hint", until(lambda: "cchat join" in d.text(), 60) and d.name() is None)
         if d.name() or "cchat join" not in d.text(): print(d.text())
         d.exit()
-    for s in list(Session.all): s.exit()
-    check("no waiter left", not [l for l in subprocess.run(["pgrep", "-af", "cchat hook wait"], capture_output=True, text=True).stdout.splitlines() if "pgrep" not in l])
+    if "team" in PARTS:
+        repo = BASE / "team"; repo.mkdir()
+        def git(*a): return subprocess.run(["git", "-c", "user.name=e2e", "-c", "user.email=e2e@localhost", *a], cwd=repo, capture_output=True, text=True).stdout
+        git("init", "-q", "-b", "main"); git("config", "user.name", "e2e"); git("config", "user.email", "e2e@localhost")
+        (repo / "README.md").write_text("Small maths helpers, one function per file.\n"); (repo / ".gitignore").write_text(".claude/\n"); git("add", "."); git("commit", "-qm", "first")
+        c = Worker(repo, "Join the cchat work item `general` and claim it: you coordinate two other sessions. Add two tasks: one for add.py with add(a, b), one for mul.py with mul(a, b). "
+            "Don't do them yourself. End your turn then. Once both are finished, merge the branches into main here and set the cchat summary.")
+        tasks = lambda: q("SELECT k.id, a.name, k.done FROM tasks k LEFT JOIN agents a ON a.id = k.owner ORDER BY k.id")
+        check("the coordinator adds tasks", until(lambda: len(tasks()) == 2) and wait_idle(c), tasks())
+        team = [c] + [Worker(repo, "Join the cchat work item `general`, read its team guidance, take one free task and finish it. Other sessions work in this repo at the same time.") for _ in range(2)]
+        ws = team[1:]
+        t = until(lambda: len(tasks()) == 2 and all(x[2] for x in tasks()), 400)
+        check("both tasks are finished by different workers", t and {x[1] for x in tasks()} == {w.name() for w in ws}, f"{t}s {tasks()}")
+        places = q("SELECT a.name, p.branch, p.dir FROM places p JOIN agents a ON a.id = p.agent WHERE a.session IN (?, ?)", *(w.sid for w in ws))
+        check("each worker has a branch and worktree of its own", len({p[1] for p in places} - {"main"}) == 2 and len({p[2] for p in places}) == 2, places)
+        t = until(lambda: {"add.py", "mul.py"} <= set(git("ls-tree", "--name-only", "main").split()), 240)
+        check("the coordinator wakes and merges both changes", t, f"{t}s")
+        check("the merged code works", subprocess.run([sys.executable, "-c", "from add import add; from mul import mul; assert add(2, 3) == 5 and mul(2, 3) == 6"], cwd=repo).returncode == 0)
+        branches = [p[1] for p in places]
+        check("results name the branch the work is on", all(any(f"branch {b} at" in r[0] for b in branches) and "branch main at" not in r[0] for r in q("SELECT m.body FROM messages m JOIN results r ON r.message = m.id")))
+        check("results are logged", len(q("SELECT 1 FROM results")) >= 2, q("SELECT result, task FROM results"))
+    for s in [*Session.all, *team]: s.exit()
+    waiters = lambda: [l for l in subprocess.run(["pgrep", "-af", "cchat hook wait"], capture_output=True, text=True).stdout.splitlines() if "pgrep" not in l]
+    check("no waiter of this test left", until(lambda: not [l for l in waiters() if environ(l.split()[0]) == str(BASE / "config")], 10))
 finally:
+    for w in team: w.exit()
     for s in Session.all: 
         try: os.kill(s.pid, signal.SIGKILL)
         except ProcessLookupError: pass

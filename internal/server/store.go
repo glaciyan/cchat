@@ -105,10 +105,15 @@ func (s *Server) fill(tx *sql.Tx, t *thread) error {
 
 // holder returns who holds the claim, or nil if it is free, expired or its session is closed.
 func (s *Server) holder(tx *sql.Tx, t *thread) (*agent, error) {
-	if !t.claim.Valid || t.claimUntil <= s.now().Unix() {
+	return s.alive(tx, t.claim, t.claimUntil)
+}
+
+// alive returns the agent whose claim is still good, or nil.
+func (s *Server) alive(tx *sql.Tx, id sql.NullInt64, until int64) (*agent, error) {
+	if !id.Valid || until <= s.now().Unix() {
 		return nil, nil
 	}
-	a, err := scanAgent(tx.QueryRow("SELECT "+agentCols+" FROM agents a WHERE id = ?", t.claim))
+	a, err := scanAgent(tx.QueryRow("SELECT "+agentCols+" FROM agents a WHERE id = ?", id))
 	if err != nil || a.state == api.Closed {
 		return nil, err
 	}
@@ -251,6 +256,9 @@ func (s *Server) join(tx *sql.Tx, r api.JoinReq) (v api.View, err error) {
 	if _, err := tx.Exec("INSERT INTO members(thread, agent) VALUES(?,?)", th.id, main.id); err != nil {
 		return v, err
 	}
+	if err := setPlace(tx, main, r.Place); err != nil {
+		return v, err
+	}
 	return s.show(tx, api.ShowReq{Caller: r.Caller, Target: r.Target})
 }
 
@@ -264,6 +272,10 @@ func (s *Server) leave(tx *sql.Tx, r api.TextReq) (t api.Target, err error) {
 		return t, err
 	}
 	if _, err := tx.Exec("DELETE FROM members WHERE thread = ? AND agent = ?", th.id, main.id); err != nil {
+		return t, err
+	}
+	if _, err := tx.Exec("UPDATE tasks SET owner = NULL WHERE thread = ? AND done IS NULL AND owner IN (SELECT id FROM agents WHERE session = ?)",
+		th.id, main.session); err != nil {
 		return t, err
 	}
 	_, err = tx.Exec("UPDATE threads SET claim = NULL WHERE id = ? AND claim = ?", th.id, main.id)
@@ -346,7 +358,21 @@ func (s *Server) post(tx *sql.Tx, r api.PostReq) (out api.PostResp, err error) {
 
 	var th thread
 	var original *api.Message
-	if r.Type == "reply" {
+	var k task
+	if r.Type == "result" {
+		if !slices.Contains(api.Results, r.Result) {
+			return out, api.Errorf(400, "a result must be one of %s", strings.Join(api.Results, ", "))
+		}
+		if r.Task != 0 {
+			if k, err = s.task(tx, r.Task); err != nil {
+				return out, err
+			}
+			r.Target = k.Thread
+		}
+		if th, err = s.joined(tx, main, r.Target); err != nil {
+			return out, err
+		}
+	} else if r.Type == "reply" {
 		m, err := s.message(tx, api.MessageReq{ID: r.ReplyTo})
 		if err != nil {
 			return out, err
@@ -423,6 +449,11 @@ func (s *Server) post(tx *sql.Tx, r api.PostReq) (out api.PostResp, err error) {
 			add(a, false)
 		}
 	}
+	if r.Type == "result" && r.Finish && r.Task != 0 {
+		if err := s.finish(tx, &th, k, self, &out, add); err != nil {
+			return out, err
+		}
+	}
 
 	now := s.now().Unix()
 	replyTo := sql.NullInt64{Int64: r.ReplyTo, Valid: r.ReplyTo != 0}
@@ -436,20 +467,21 @@ func (s *Server) post(tx *sql.Tx, r api.PostReq) (out api.PostResp, err error) {
 		return out, err
 	}
 	for _, id := range slices.Sorted(mapKeys(to)) {
-		a, limited := to[id], false
-		if wake[id] {
-			var n int
-			if err := tx.QueryRow("SELECT count(*) FROM deliveries d JOIN agents a ON a.id = d.agent WHERE a.session = ? AND d.wake = 1 AND d.created > ?",
-				a.session, now-3600).Scan(&n); err != nil {
-				return out, err
-			}
-			limited = n >= wakesPerHour
-		}
-		w := wake[id] && !limited
-		if _, err := tx.Exec("INSERT INTO deliveries(message, agent, wake, created) VALUES(?,?,?,?)", out.ID, id, w, now); err != nil {
+		how, err := s.deliver(tx, out.ID, to[id], wake[id])
+		if err != nil {
 			return out, err
 		}
-		out.Recipients = append(out.Recipients, api.Recipient{Name: a.name, How: s.how(tx, a, w, limited)})
+		out.Recipients = append(out.Recipients, api.Recipient{Name: to[id].name, How: how})
+	}
+	if r.Type == "result" {
+		if _, err := tx.Exec("INSERT INTO results(message, result, task) VALUES(?,?,?)", out.ID, r.Result, sql.NullInt64{Int64: r.Task, Valid: r.Task != 0}); err != nil {
+			return out, err
+		}
+		if out.Finished {
+			if _, err := tx.Exec("UPDATE tasks SET done = ?, owner = ? WHERE id = ?", out.ID, self.id, k.ID); err != nil {
+				return out, err
+			}
+		}
 	}
 	if _, err := tx.Exec("UPDATE threads SET updated = ? WHERE id = ?", now, th.id); err != nil {
 		return out, err
@@ -470,6 +502,25 @@ func (s *Server) post(tx *sql.Tx, r api.PostReq) (out api.PostResp, err error) {
 			out.ID, reserved, now+int64(reservation.Seconds()), main.id, th.id)
 	}
 	return out, err
+}
+
+// deliver puts a message in an agent's mail and says how it will arrive.
+func (s *Server) deliver(tx *sql.Tx, message int64, a agent, wake bool) (string, error) {
+	now, limited := s.now().Unix(), false
+	if wake {
+		var n int
+		if err := tx.QueryRow("SELECT count(*) FROM deliveries d JOIN agents a ON a.id = d.agent WHERE a.session = ? AND d.wake = 1 AND d.created > ?",
+			a.session, now-3600).Scan(&n); err != nil {
+			return "", err
+		}
+		limited = n >= wakesPerHour
+	}
+	wake = wake && !limited
+	if _, err := tx.Exec("INSERT INTO deliveries(message, agent, wake, created) VALUES(?,?,?,?)", message, a.id, wake, now); err != nil {
+		return "", err
+	}
+	s.mailed.Add(1)
+	return s.how(tx, a, wake, limited), nil
 }
 
 func mapKeys[V any](m map[int64]V) func(func(int64) bool) {
@@ -514,7 +565,7 @@ func (s *Server) state(a agent) string {
 	return a.state
 }
 
-func (s *Server) status(tx *sql.Tx, r api.StatusReq) (t api.Target, err error) {
+func (s *Server) status(tx *sql.Tx, r api.StatusReq) (t api.StatusResp, err error) {
 	self, main, err := caller(tx, r.Caller)
 	if err != nil {
 		return t, err
@@ -529,6 +580,13 @@ func (s *Server) status(tx *sql.Tx, r api.StatusReq) (t api.Target, err error) {
 	if strings.TrimSpace(r.Text) == "" || len(r.Text) > 500 {
 		return t, api.Errorf(400, "a status needs 1 to 500 characters. Use `cchat post` for more")
 	}
+	if err := setPlace(tx, self, r.Place); err != nil {
+		return t, err
+	}
+	before, err := s.overlaps(tx, &th, self)
+	if err != nil {
+		return t, err
+	}
 	files, _ := json.Marshal(r.Files)
 	now := s.now().Unix()
 	if _, err = tx.Exec(`INSERT INTO statuses(thread, agent, state, text, files, updated) VALUES(?,?,?,?,?,?)
@@ -536,8 +594,12 @@ func (s *Server) status(tx *sql.Tx, r api.StatusReq) (t api.Target, err error) {
 		th.id, self.id, r.State, r.Text, string(files), now); err != nil {
 		return t, err
 	}
-	_, err = tx.Exec("UPDATE threads SET updated = ? WHERE id = ?", now, th.id)
-	return th.Target, err
+	if _, err = tx.Exec("UPDATE threads SET updated = ? WHERE id = ?", now, th.id); err != nil {
+		return t, err
+	}
+	t.Target = th.Target
+	t.Warnings, err = s.warnOverlaps(tx, &th, self, before)
+	return t, err
 }
 
 func (s *Server) summary(tx *sql.Tx, r api.TextReq) (t api.Target, err error) {
@@ -556,8 +618,8 @@ func (s *Server) summary(tx *sql.Tx, r api.TextReq) (t api.Target, err error) {
 	return th.Target, err
 }
 
-func (s *Server) claim(tx *sql.Tx, r api.TextReq) (t api.Thread, err error) {
-	_, main, err := caller(tx, r.Caller)
+func (s *Server) claim(tx *sql.Tx, r api.TextReq) (t api.ClaimResp, err error) {
+	self, main, err := caller(tx, r.Caller)
 	if err != nil {
 		return t, err
 	}
@@ -576,8 +638,15 @@ func (s *Server) claim(tx *sql.Tx, r api.TextReq) (t api.Thread, err error) {
 		main.id, now.Add(lease).Unix(), now.Unix(), th.id); err != nil {
 		return t, err
 	}
+	if err := setPlace(tx, self, r.Place); err != nil {
+		return t, err
+	}
+	if t.Warnings, err = s.sameCheckout(tx, &th, self); err != nil {
+		return t, err
+	}
 	th, err = s.findThread(tx, th.Target)
-	return th.Thread, err
+	t.Thread = th.Thread
+	return t, err
 }
 
 func (s *Server) release(tx *sql.Tx, r api.TextReq) (t api.Target, err error) {
@@ -596,11 +665,12 @@ func (s *Server) release(tx *sql.Tx, r api.TextReq) (t api.Target, err error) {
 	return th.Target, err
 }
 
-const messageQuery = `SELECT m.id, t.project, t.ref, a.name, m.type, m.body, coalesce(m.reply_to, 0), m.created
-  FROM messages m JOIN threads t ON t.id = m.thread JOIN agents a ON a.id = m.author `
+const messageQuery = `SELECT m.id, t.project, t.ref, a.name, m.type, m.body, coalesce(m.reply_to, 0), m.created,
+  coalesce(r.result, ''), coalesce(r.task, 0)
+  FROM messages m JOIN threads t ON t.id = m.thread JOIN agents a ON a.id = m.author LEFT JOIN results r ON r.message = m.id `
 
 func scanMessage(r scanner) (m api.Message, err error) {
-	err = r.Scan(&m.ID, &m.Thread.Project, &m.Thread.Ref, &m.Author, &m.Type, &m.Body, &m.ReplyTo, &m.Created)
+	err = r.Scan(&m.ID, &m.Thread.Project, &m.Thread.Ref, &m.Author, &m.Type, &m.Body, &m.ReplyTo, &m.Created, &m.Result, &m.Task)
 	return m, err
 }
 
@@ -657,7 +727,22 @@ func (s *Server) show(tx *sql.Tx, r api.ShowReq) (v api.View, err error) {
 		return v, err
 	}
 	for _, a := range agents {
-		v.Agents = append(v.Agents, s.public(a))
+		p := s.public(a)
+		if p.Place, err = placeOf(tx, a.id); err != nil {
+			return v, err
+		}
+		v.Agents = append(v.Agents, p)
+	}
+	open, err := s.queryTasks(tx, "WHERE k.thread = ? AND k.done IS NULL ORDER BY k.id", th.id)
+	if err != nil {
+		return v, err
+	}
+	for _, k := range open {
+		v.Tasks = append(v.Tasks, k.Task)
+	}
+	if err := tx.QueryRow(`SELECT (SELECT count(*) FROM tasks WHERE thread = ?1 AND done IS NOT NULL),
+		(SELECT count(*) FROM results r JOIN messages m ON m.id = r.message WHERE m.thread = ?1)`, th.id).Scan(&v.Finished, &v.Tried); err != nil {
+		return v, err
 	}
 	type row struct {
 		agent
@@ -670,7 +755,7 @@ func (s *Server) show(tx *sql.Tx, r api.ShowReq) (v api.View, err error) {
 		}
 		return x, err
 	}, `SELECT a.name, a.machine, a.state, a.active, s.state, s.text, s.files, s.updated
-		FROM statuses s JOIN agents a ON a.id = s.agent WHERE s.thread = ? ORDER BY s.updated DESC LIMIT 12`, th.id)
+		FROM statuses s JOIN agents a ON a.id = s.agent WHERE s.thread = ? ORDER BY s.updated DESC LIMIT 30`, th.id)
 	if err != nil {
 		return v, err
 	}
@@ -690,7 +775,7 @@ func (s *Server) show(tx *sql.Tx, r api.ShowReq) (v api.View, err error) {
 		v.Handoff = &m
 	}
 	if v.Questions, err = collect(tx, scanMessage, messageQuery+`WHERE m.thread = ? AND m.type = 'question'
-		AND NOT EXISTS (SELECT 1 FROM messages r WHERE r.reply_to = m.id)
+		AND NOT EXISTS (SELECT 1 FROM messages y WHERE y.reply_to = m.id)
 		AND NOT EXISTS (SELECT 1 FROM resolved x WHERE x.message = m.id) ORDER BY m.id DESC LIMIT 5`, th.id); err != nil {
 		return v, err
 	}
@@ -740,11 +825,12 @@ func (s *Server) sync(tx *sql.Tx, r api.SyncReq) (e api.Empty, err error) {
 func pending(tx *sql.Tx, machine string, after int64) ([]api.Delivery, error) {
 	return collect(tx, func(r scanner) (d api.Delivery, err error) {
 		m := &d.Message
-		err = r.Scan(&d.ID, &d.Session, &d.AgentID, &d.Wake, &m.ID, &m.Thread.Project, &m.Thread.Ref, &m.Author, &m.Type, &m.Body, &m.ReplyTo, &m.Created)
+		err = r.Scan(&d.ID, &d.Session, &d.AgentID, &d.Wake, &m.ID, &m.Thread.Project, &m.Thread.Ref, &m.Author, &m.Type, &m.Body, &m.ReplyTo, &m.Created, &m.Result, &m.Task)
 		return d, err
-	}, `SELECT d.id, r.session, r.agent_id, d.wake, m.id, t.project, t.ref, a.name, m.type, m.body, coalesce(m.reply_to, 0), m.created
+	}, `SELECT d.id, r.session, r.agent_id, d.wake, m.id, t.project, t.ref, a.name, m.type, m.body, coalesce(m.reply_to, 0), m.created,
+			coalesce(x.result, ''), coalesce(x.task, 0)
 		FROM deliveries d JOIN agents r ON r.id = d.agent JOIN messages m ON m.id = d.message
-		JOIN threads t ON t.id = m.thread JOIN agents a ON a.id = m.author
+		JOIN threads t ON t.id = m.thread JOIN agents a ON a.id = m.author LEFT JOIN results x ON x.message = m.id
 		WHERE d.acked = 0 AND d.id > ? AND r.machine = ? ORDER BY d.id LIMIT 200`, after, machine)
 }
 
@@ -762,6 +848,11 @@ func (s *Server) presence(tx *sql.Tx, r api.PresenceReq) (e api.Empty, err error
 	s.heard(r.Machine)
 	now := s.now()
 	for _, p := range r.Sessions {
+		if p.State == api.Closed { // while its claims still count
+			if err := s.tellOfClosing(tx, p.Session); err != nil {
+				return e, err
+			}
+		}
 		if _, err := tx.Exec("UPDATE agents SET state = ?, active = max(active, ?) WHERE session = ? AND agent_id = '' AND (state <> ? OR active < ?)",
 			p.State, p.Active, p.Session, p.State, p.Active); err != nil {
 			return e, err
@@ -774,6 +865,11 @@ func (s *Server) presence(tx *sql.Tx, r api.PresenceReq) (e api.Empty, err error
 		}
 		if _, err := tx.Exec(`UPDATE threads SET claim_until = ? WHERE claim_until BETWEEN ? AND ?
 			AND claim = (SELECT id FROM agents WHERE session = ? AND agent_id = '')`,
+			now.Add(lease).Unix(), now.Unix(), now.Add(lease/2).Unix(), p.Session); err != nil {
+			return e, err
+		}
+		if _, err := tx.Exec(`UPDATE tasks SET owner_until = ? WHERE done IS NULL AND owner_until BETWEEN ? AND ?
+			AND owner IN (SELECT id FROM agents WHERE session = ?)`,
 			now.Add(lease).Unix(), now.Unix(), now.Add(lease/2).Unix(), p.Session); err != nil {
 			return e, err
 		}

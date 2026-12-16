@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/glaciyan/cchat/internal/api"
@@ -54,12 +55,28 @@ CREATE TABLE IF NOT EXISTS statuses(
   state TEXT NOT NULL, text TEXT NOT NULL, files TEXT NOT NULL, updated INTEGER NOT NULL,
   PRIMARY KEY(thread, agent));
 CREATE TABLE IF NOT EXISTS resolved(
-  message INTEGER PRIMARY KEY REFERENCES messages(id), agent INTEGER NOT NULL REFERENCES agents(id));`
+  message INTEGER PRIMARY KEY REFERENCES messages(id), agent INTEGER NOT NULL REFERENCES agents(id));
+CREATE TABLE IF NOT EXISTS places(
+  agent INTEGER PRIMARY KEY REFERENCES agents(id), branch TEXT NOT NULL, dir TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS tasks(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, thread INTEGER NOT NULL REFERENCES threads(id),
+  author INTEGER NOT NULL REFERENCES agents(id), text TEXT NOT NULL, files TEXT NOT NULL,
+  owner INTEGER REFERENCES agents(id), owner_until INTEGER NOT NULL DEFAULT 0,
+  done INTEGER REFERENCES messages(id), created INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS tasks_thread ON tasks(thread, id);
+CREATE INDEX IF NOT EXISTS tasks_owner ON tasks(owner) WHERE done IS NULL;
+CREATE TABLE IF NOT EXISTS task_needs(
+  task INTEGER NOT NULL REFERENCES tasks(id), needs INTEGER NOT NULL REFERENCES tasks(id), PRIMARY KEY(task, needs));
+CREATE INDEX IF NOT EXISTS task_needs_back ON task_needs(needs);
+CREATE TABLE IF NOT EXISTS results(
+  message INTEGER PRIMARY KEY REFERENCES messages(id), result TEXT NOT NULL, task INTEGER REFERENCES tasks(id));`
 
 type Server struct {
 	db    *sql.DB
 	token string
 	now   func() time.Time
+
+	mailed atomic.Int64 // counts deliveries, so that only new mail ends long polls
 
 	mu       sync.Mutex
 	machines map[string]time.Time // last heard from; memory only, to spare the flash
@@ -135,7 +152,6 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/leave", handle(s, s.leave))
 	mux.HandleFunc("POST /v1/me", handle(s, s.me))
 	mux.HandleFunc("POST /v1/sub", handle(s, s.sub))
-	mux.HandleFunc("POST /v1/status", handle(s, s.status))
 	mux.HandleFunc("POST /v1/summary", handle(s, s.summary))
 	mux.HandleFunc("POST /v1/claim", handle(s, s.claim))
 	mux.HandleFunc("POST /v1/release", handle(s, s.release))
@@ -146,12 +162,22 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/resolve", handle(s, s.resolve))
 	mux.HandleFunc("POST /v1/sync", handle(s, s.sync))
 	mux.HandleFunc("POST /v1/ack", handle(s, s.ack))
-	mux.HandleFunc("POST /v1/presence", handle(s, s.presence))
-	post := handle(s, s.post)
-	mux.HandleFunc("POST /v1/post", func(w http.ResponseWriter, r *http.Request) {
-		post(w, r)
-		s.notify()
-	})
+	mux.HandleFunc("POST /v1/task/add", handle(s, s.addTask))
+	mux.HandleFunc("POST /v1/task/show", handle(s, s.showTask))
+	mux.HandleFunc("POST /v1/tasks", handle(s, s.tasks))
+	mux.HandleFunc("POST /v1/log", handle(s, s.log))
+	for path, h := range map[string]http.HandlerFunc{ // these can leave mail
+		"post": handle(s, s.post), "status": handle(s, s.status), "presence": handle(s, s.presence),
+		"task/claim": handle(s, s.claimTask), "task/release": handle(s, s.releaseTask),
+	} {
+		mux.HandleFunc("POST /v1/"+path, func(w http.ResponseWriter, r *http.Request) {
+			before := s.mailed.Load()
+			h(w, r)
+			if s.mailed.Load() != before {
+				s.notify()
+			}
+		})
+	}
 	mux.HandleFunc("POST /v1/pull", s.pull)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if s.token != "" && subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+s.token)) != 1 {

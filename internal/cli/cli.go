@@ -4,6 +4,7 @@ package cli
 import (
 	"context"
 	"crypto/rand"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -48,10 +50,28 @@ issues. Without one, commands mean the work item you joined last.
   cchat read <id>                 one message in full
   cchat summary [12] "text"       replace the pinned summary
   cchat handoff [12] [--to @name] <<'EOF'   (run it without input to see the format)
+
+Several agents on one issue: whoever claims the issue coordinates, the others claim tasks.
+Read cchat help team first. With claim, status, done and log, --dir PATH names the worktree
+you work in if you are not inside it, so that the right branch and commit are recorded.
+  cchat task [12] "title" [--after T1,T2] [--files a,b]     add a task; a heredoc can hold details
+  cchat tasks [12]                all tasks; cchat task T3 shows one in full
+  cchat claim T3 [--files a,b]    take a task; also shows what was tried so far
+  cchat release T3                give it back unfinished
+  cchat done T3 --result worked|failed|unclear|dropped "what came out"
+  cchat log --result failed [--task T3] "what was tried, numbers, why"     log an experiment
+  cchat log [12] [--all] [--markdown]     what worked and what didn't
+
   cchat publish [12] "text"       comment on the GitHub issue. This can be public!
 
 Text can come from a heredoc instead: cchat post 12 <<'EOF'
 `
+
+// teamGuide is part of the binary because sessions need permission to read files
+// in the plugin's directory.
+//
+//go:embed team.md
+var teamGuide string
 
 type command struct {
 	values []string // flags that take a value
@@ -85,8 +105,12 @@ func init() { // a literal would be an initialisation cycle with addCaller
 		"who":     {bools: all, run: who},
 		"whoami":  {named: true, run: whoami},
 		"leave":   {named: true, run: leave},
-		"status":  {named: true, values: []string{"state", "files"}, run: status},
-		"claim":   {named: true, run: claim},
+		"status":  {named: true, values: []string{"state", "files", "dir"}, run: status},
+		"task":    {named: true, values: []string{"after", "files"}, run: task},
+		"tasks":   {run: tasks},
+		"done":    {named: true, values: []string{"result", "dir"}, run: done},
+		"log":     {named: true, values: []string{"result", "task", "dir"}, bools: []string{"all", "markdown"}, run: logCommand},
+		"claim":   {named: true, values: []string{"files", "dir"}, run: claim},
 		"release": {named: true, run: release},
 		"post":    {named: true, values: []string{"type", "to", "wake"}, run: post},
 		"ask":     {named: true, values: []string{"to", "wait"}, run: ask},
@@ -105,6 +129,10 @@ func Main(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 1
 	}
 	if len(args) == 0 || slices.Contains([]string{"help", "--help", "-h"}, args[0]) {
+		if len(args) > 1 && args[1] == "team" {
+			io.WriteString(stdout, teamGuide)
+			return 0
+		}
 		io.WriteString(stdout, usage)
 		return 0
 	}
@@ -153,8 +181,11 @@ func runCommand(args []string, stdin io.Reader, stdout io.Writer) error {
 	if c.client, err = connect(); err != nil {
 		return err
 	}
-	if c.dir, err = os.Getwd(); err != nil {
+	if c.dir, err = filepath.Abs(flags["dir"]); err != nil {
 		return err
+	}
+	if st, err := os.Stat(c.dir); err != nil || !st.IsDir() {
+		return fmt.Errorf("--dir: there is no directory %s", c.dir)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -283,7 +314,7 @@ func (c *call) join(t api.Target, issue *api.Issue) error {
 		issue = &i
 	}
 	var v api.View
-	if err := c.server("/v1/join", api.JoinReq{Caller: c.caller, Target: t, Issue: issue}, &v); err != nil {
+	if err := c.server("/v1/join", api.JoinReq{Caller: c.caller, Target: t, Place: c.place(), Issue: issue}, &v); err != nil {
 		return err
 	}
 	c.say("%s\n\n---\n\n%s", introduction(api.Me{Name: v.You, Threads: []api.Thread{v.Thread}}), renderView(v, time.Now()))
@@ -410,7 +441,7 @@ func (c *call) simple(path string, out any) error {
 	if err := c.none(); err != nil {
 		return err
 	}
-	return c.server(path, api.TextReq{Caller: c.caller, Target: t}, out)
+	return c.server(path, api.TextReq{Caller: c.caller, Target: t, Place: c.place()}, out)
 }
 
 func leave(c *call) error {
@@ -423,15 +454,25 @@ func leave(c *call) error {
 }
 
 func claim(c *call) error {
-	var t api.Thread
+	if id, ok := c.taskID(); ok {
+		return claimTask(c, id)
+	}
+	if c.flags["files"] != "" {
+		return errors.New("--files is for tasks: cchat claim T3 --files a,b. For the whole work item, use cchat status --files")
+	}
+	var t api.ClaimResp
 	if err := c.simple("/v1/claim", &t); err != nil {
 		return err
 	}
+	c.warn(t.Warnings)
 	c.say("%s is yours until you release it, hand it off or close this session.", t.Target)
 	return nil
 }
 
 func release(c *call) error {
+	if id, ok := c.taskID(); ok {
+		return releaseTask(c, id)
+	}
 	var t api.Target
 	if err := c.simple("/v1/release", &t); err != nil {
 		return err
@@ -441,7 +482,8 @@ func release(c *call) error {
 }
 
 func status(c *call) error {
-	r := api.StatusReq{Caller: c.caller, Target: c.target(), State: c.flags["state"], Files: names(c.flags["files"])}
+	p := c.place()
+	r := api.StatusReq{Caller: c.caller, Target: c.target(), Place: p, State: c.flags["state"], Files: c.files(p)}
 	if r.State == "" {
 		r.State = "working"
 	}
@@ -449,10 +491,7 @@ func status(c *call) error {
 	if r.Text, err = c.text(); err != nil {
 		return err
 	}
-	var resp struct {
-		api.Target
-		Queued bool `json:"queued"`
-	}
+	var resp api.StatusResp
 	if err := c.server("/v1/status", r, &resp); err != nil {
 		return err
 	}
@@ -461,6 +500,7 @@ func status(c *call) error {
 		return nil
 	}
 	c.say("Status on %s updated.", resp.Target)
+	c.warn(resp.Warnings)
 	return nil
 }
 
@@ -493,6 +533,9 @@ func (c *call) send(r api.PostReq) (resp api.PostResp, err error) {
 	}
 	for _, n := range resp.Unknown {
 		c.say("  Note: no agent is named @%s.", n)
+	}
+	for _, n := range resp.Notes {
+		c.say("  Note: %s", n)
 	}
 	if r.Type == "question" && len(resp.Recipients) == 0 {
 		c.say("  Nobody is notified, because no one was named and nobody holds the claim. It is listed as an open question.")

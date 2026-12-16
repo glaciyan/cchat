@@ -89,6 +89,19 @@ func ownRepo(project string) (bool, error) {
 	return strings.EqualFold(login, owner), nil
 }
 
+// codeLine says in one line which code a result came from, so it can be found again.
+func codeLine(dir, machine string) string {
+	at := git(dir, "log", "-1", "--format=%h")
+	if at == "" {
+		return ""
+	}
+	s := fmt.Sprintf("Code: branch %s at %s on %s", git(dir, "rev-parse", "--abbrev-ref", "HEAD"), at, machine)
+	if dirty := git(dir, "status", "--porcelain"); dirty != "" {
+		s += fmt.Sprintf(", plus %d uncommitted path(s)", strings.Count(dirty, "\n")+1)
+	}
+	return s
+}
+
 // codeState describes where the work is, for handoffs.
 func codeState(dir, machine string) string {
 	branch := git(dir, "rev-parse", "--abbrev-ref", "HEAD")
